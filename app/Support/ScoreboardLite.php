@@ -2,6 +2,7 @@
 
 namespace App\Support;
 
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 
 /**
@@ -26,6 +27,14 @@ class ScoreboardLite
     public static function livePayload(string $screenKey): array
     {
         $key = strtoupper(trim($screenKey));
+
+        return Cache::remember('sb_lite_live_'.$key, 2, function () use ($key) {
+            return self::fetchLivePayload($key);
+        });
+    }
+
+    private static function fetchLivePayload(string $key): array
+    {
         $label = $key;
         foreach (self::COURTS as $c) {
             if ($c['key'] === $key) {
@@ -38,6 +47,8 @@ class ScoreboardLite
             'ok' => true,
             'screen' => $key,
             'court' => $label,
+            'category' => '',
+            'group' => '',
             'empty' => true,
             'game' => null,
             'ts' => time(),
@@ -56,7 +67,7 @@ class ScoreboardLite
         ];
 
         try {
-            $board = Http::withHeaders($headers)->timeout(8)->get($sbUrl.'/rest/v1/scoreboards', [
+            $board = Http::withHeaders($headers)->timeout(4)->get($sbUrl.'/rest/v1/scoreboards', [
                 'select' => 'id,key,title,positions',
                 'key' => 'eq.'.$key,
                 'limit' => 1,
@@ -71,7 +82,7 @@ class ScoreboardLite
                 $label = (string) $board['title'];
             }
 
-            $sels = Http::withHeaders($headers)->timeout(8)->get($sbUrl.'/rest/v1/scoreboard_selections', [
+            $sels = Http::withHeaders($headers)->timeout(4)->get($sbUrl.'/rest/v1/scoreboard_selections', [
                 'select' => 'position,game_id',
                 'scoreboard_id' => 'eq.'.$board['id'],
                 'order' => 'position.asc',
@@ -92,7 +103,7 @@ class ScoreboardLite
                 ]);
             }
 
-            $games = Http::withHeaders($headers)->timeout(8)->get($sbUrl.'/rest/v1/games', [
+            $games = Http::withHeaders($headers)->timeout(4)->get($sbUrl.'/rest/v1/games', [
                 'select' => 'id,player1,player2,player3,player4,format,score,server,court_id,tournament_match_id',
                 'id' => 'eq.'.$gameId,
                 'limit' => 1,
@@ -107,10 +118,14 @@ class ScoreboardLite
                 ]);
             }
 
+            $meta = self::matchMeta($game['tournament_match_id'] ?? null);
+
             return [
                 'ok' => true,
                 'screen' => $key,
                 'court' => $label,
+                'category' => $meta['category'],
+                'group' => $meta['group'],
                 'empty' => false,
                 'game' => self::normalizeGame($game),
                 'ts' => time(),
@@ -123,6 +138,74 @@ class ScoreboardLite
                 'error' => 'fetch_failed',
                 'message' => $e->getMessage(),
             ]);
+        }
+    }
+
+    /** @return array{category:string,group:string} */
+    private static function matchMeta(mixed $matchId): array
+    {
+        $empty = ['category' => '', 'group' => ''];
+        $id = is_string($matchId) ? trim($matchId) : '';
+        if ($id === '' || ! preg_match('/^[0-9a-fA-F-]{36}$/', $id)) {
+            return $empty;
+        }
+
+        $base = rtrim((string) config('services.academy.base_url'), '/');
+        $secret = (string) config('services.academy.bridge_secret');
+        if ($base === '' || $secret === '') {
+            return $empty;
+        }
+
+        $cached = Cache::get('sb_lite_meta_'.$id);
+        if (is_array($cached) && (($cached['category'] ?? '') !== '' || ($cached['group'] ?? '') !== '')) {
+            return $cached;
+        }
+
+        try {
+            $res = Http::withToken($secret)
+                ->acceptJson()
+                ->timeout(3)
+                ->get($base.'/api/scoreboard/match-context', [
+                    'matchId' => $id,
+                ]);
+            if (! $res->ok()) {
+                return $empty;
+            }
+            $data = $res->json();
+            $category = trim((string) ($data['categoryName'] ?? ''));
+            $code = trim((string) ($data['groupCode'] ?? ''));
+            $phase = strtolower(trim((string) ($data['phase'] ?? '')));
+            $br = $data['bracketRound'] ?? null;
+            $total = $data['bracketRoundCount'] ?? null;
+            $group = trim((string) ($data['groupLabel'] ?? ''));
+
+            if ($phase === 'eliminatorio' && is_numeric($br) && is_numeric($total) && (int) $total > 0) {
+                $r = (int) $br;
+                $t = (int) $total;
+                if ($r === $t) {
+                    $group = 'Final';
+                } elseif ($r === $t - 1) {
+                    $group = 'Meias-finais';
+                } elseif ($r === $t - 2 && $t >= 3) {
+                    $group = 'Quartos';
+                } else {
+                    $group = 'Ronda '.$r;
+                }
+            } elseif ($group === '' && $code !== '') {
+                $group = preg_match('/^grupo\b/i', $code) ? $code : 'Grupo '.$code;
+            }
+
+            $out = [
+                'category' => $category,
+                'group' => $group,
+            ];
+            if ($category !== '' || $group !== '') {
+                Cache::put('sb_lite_meta_'.$id, $out, 120);
+            }
+
+            return $out;
+        } catch (\Throwable $e) {
+            return $empty;
         }
     }
 
@@ -181,9 +264,9 @@ class ScoreboardLite
                 continue;
             }
 
-            $title = $isProset ? 'Proset' : ($i === 0 ? '1º' : ($i === 1 ? '2º' : ($isSuper ? 'STB' : '3º')));
+            $title = $isProset ? 'PROSET' : ($i === 0 ? '1º SET' : ($i === 1 ? '2º SET' : ($isSuper ? 'SUPER TB' : '3º SET')));
             if ($i === 2 && $isSuper) {
-                $title = 'STB';
+                $title = 'SUPER TB';
             }
 
             $t1 = '';
@@ -218,7 +301,7 @@ class ScoreboardLite
         if (! $matchOver) {
             if ($superTb) {
                 $live = [
-                    'title' => 'Super TB',
+                    'title' => 'SUPER TB',
                     't1' => (string) ($tb1 ?: $g1),
                     't2' => (string) ($tb2 ?: $g2),
                 ];
@@ -230,7 +313,7 @@ class ScoreboardLite
                 ];
             } else {
                 $live = [
-                    'title' => 'Jogo',
+                    'title' => 'JOGO',
                     't1' => self::tennisPoint($p1, $isGp),
                     't2' => self::tennisPoint($p2, $isGp),
                 ];
