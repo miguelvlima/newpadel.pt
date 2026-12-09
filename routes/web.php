@@ -3,6 +3,7 @@
 use Illuminate\Support\Facades\Route;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Http;
+use App\Support\ScoreboardLite;
 
 Route::get('/', function () {
 
@@ -119,6 +120,31 @@ Route::get('/scoreboard/dietmed/{rest?}', function (?string $rest = null) {
     $target = '/scoreboard/AURA' . ($rest !== null && $rest !== '' ? '/' . ltrim($rest, '/') : '');
     return redirect($target, 301);
 })->where('rest', '.*');
+
+/**
+ * Scoreboard LITE p/ TVs antigas (Hisense): /scoreboard/1|2|3|4
+ * 1=REMAX 2=PERMEDIA 3=AURA 4=HEINEKEN — JS clássico + poll no servidor.
+ */
+Route::get('/scoreboard/{court}', function (string $court) {
+    if (app()->bound('debugbar')) {
+        app('debugbar')->disable();
+    }
+    $meta = ScoreboardLite::court($court);
+    abort_unless($meta, 404);
+
+    return view('scoreboard_lite', [
+        'courtN' => $court,
+        'screenKey' => $meta['key'],
+        'courtLabel' => $meta['label'],
+    ]);
+})->where('court', '[1-4]')->name('scoreboard.lite');
+
+Route::get('/api/scoreboard/lite/{screen}', function (string $screen) {
+    $payload = ScoreboardLite::livePayload($screen);
+
+    return response()->json($payload)
+        ->header('Cache-Control', 'no-store, no-cache, must-revalidate');
+})->where('screen', '[A-Za-z0-9_-]+')->name('scoreboard.lite.api');
 
 /** Video LED 2048×1024 — 4 totems (REMAX/PERMEDIA/AURA/HEINEKEN) sem gaps. */
 Route::get('/scoreboard/videoled', function () {
