@@ -4,9 +4,8 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
 
-  <title>@yield('title', 'New Padel 2027')</title>
-  <link rel="canonical" href="https://www.newpadel.pt/2027" />
-  <meta name="robots" content="noindex, nofollow" />
+  <title>@yield('title', 'New Padel')</title>
+  <link rel="canonical" href="https://www.newpadel.pt" />
   <link rel="shortcut icon" href="/images/favicon.ico" type="image/x-icon">
 
   <link rel="preconnect" href="https://fonts.googleapis.com" />

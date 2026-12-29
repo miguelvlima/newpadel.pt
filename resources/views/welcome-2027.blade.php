@@ -1,6 +1,6 @@
 @extends('layouts.app-2027')
 
-@section('title', 'New Padel 2027')
+@section('title', 'New Padel')
 
 @section('content')
 @php
